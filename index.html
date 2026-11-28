@@ -260,6 +260,7 @@ tr.ord-short td:first-child{box-shadow:inset 3px 0 0 var(--red)}
     <label class="field"><span id="lgPass">كلمة المرور</span><input id="loginPass" class="input" type="password" autocomplete="current-password" placeholder="••••••••"></label>
     <button id="loginBtn" class="btn primary login-btn">دخول</button>
     <p id="loginErr" class="login-err hidden"></p>
+    <div id="soloRow" style="text-align:center;margin-top:12px;font-size:12.5px"></div>
     <div style="text-align:center;margin-top:18px;padding-top:18px;border-top:1px solid var(--border,rgba(0,0,0,.08))">
       <span style="color:var(--muted);font-size:13px">ليس لديك حساب؟</span>
       <button type="button" id="openSignupBtn" style="background:none;border:none;color:var(--brand);font-weight:700;font-size:14px;cursor:pointer;padding:4px">أنشئ حساب تجريبي مجاني ١٤ يوم</button>
@@ -356,6 +357,7 @@ const MODULES = [
   {key:"sales",      name:"الإقفال اليومي", icon:""},
   {key:"checklist",  name:"قوائم التحقّق التشغيلي", icon:""},
   {key:"inventory",  name:"المخزون", icon:""},
+  {key:"receiving",  name:"استلام طلبية", icon:"🚚"},
   {key:"invoices",   name:"الفواتير", icon:""},
   {key:"suppliers",  name:"الموردين", icon:""},
   {key:"recipes",    name:"الوصفات", icon:""},
@@ -1276,10 +1278,12 @@ function applyLoginLang(){
 /* ================================================================== */
 /*  3) التهيئة والحالة                                                 */
 /* ================================================================== */
-firebase.initializeApp(firebaseConfig);
-const auth = firebase.auth();
-const db   = firebase.firestore();
-const storage = firebase.storage();
+// تبويب مستقل (?solo=1): جلسة دخول منفصلة عن بقية التبويبات، عشان تفتح حسابين بنفس المتصفح
+const SOLO = /[?&]solo=1(&|$)/.test(location.search);
+const fbApp = SOLO ? firebase.initializeApp(firebaseConfig,"solo") : firebase.initializeApp(firebaseConfig);
+const auth = fbApp.auth();
+const db   = fbApp.firestore();
+const storage = fbApp.storage();
 try{ db.enablePersistence({synchronizeTabs:true}).catch(e=>{ console.warn("Persistence not enabled:",e&&e.code); }); }catch(e){}
 // ضغط الصورة وتحويلها Base64 (بدون Storage) — يُحفظ داخل قاعدة البيانات مباشرة
 function compressToBase64(file, maxDim, quality){
@@ -1504,6 +1508,13 @@ $("loginBtn").onclick = async ()=>{
   $("loginBtn").disabled=false;$("loginBtn").textContent="دخول";
 };
 $("loginPass").addEventListener("keydown",e=>{if(e.key==="Enter")$("loginBtn").click();});
+(function soloRow(){
+  const r=$("soloRow"); if(!r) return;
+  if(SOLO){ r.innerHTML="<span style='color:var(--muted)'>🔒 تبويب مستقل — دخولك هنا ما يؤثر على بقية التبويبات</span>"; return; }
+  const a=el("a",null,"فتح تبويب مستقل لحساب ثاني"); a.href="#"; a.style.cssText="color:var(--brand-2);font-weight:700;text-decoration:none";
+  a.onclick=(e)=>{ e.preventDefault(); window.open(location.pathname+(location.search?location.search+"&":"?")+"solo=1","_blank"); };
+  r.appendChild(a);
+})();
 
 function doLogout(){ auth.signOut(); }
 window.doLogout=doLogout;
@@ -1566,7 +1577,7 @@ auth.onAuthStateChanged(async user=>{
       applyTheme(cdata.theme);
       buildShell(); renderCompanyNav();
       // استعادة القسم من الرابط (#) بعد التحديث، وإلا الافتراضي
-      const validPages=["dashboard","sales","invoices","inventory","expenses","suppliers","staff","checklist","recipes","branches","reports","settings","super_companies","super_subs","super_audit","super_maint"];
+      const validPages=["dashboard","sales","invoices","inventory","expenses","suppliers","receiving","staff","checklist","recipes","branches","reports","settings","super_companies","super_subs","super_audit","super_maint"];
       const hash=(location.hash||"").replace("#","");
       if(hash && validPages.includes(hash) && !cardsMode()){
         openPage(hash);
@@ -1619,13 +1630,14 @@ function renderSuperNav(){
 }
 const NAV_GROUPS=[
   {g:"التشغيل اليومي",keys:["dashboard","sales","checklist"]},
-  {g:"المشتريات والمخزون",keys:["inventory","purchases","recipes"]},
+  {g:"المشتريات والمخزون",keys:["inventory","receiving","purchases","recipes"]},
   {g:"المال",keys:["expenses","reports"]},
   {g:"الإدارة",keys:["staff","branches","settings"]}
 ];
 function navAllowed(m,isOwner){
   if(moduleHidden(m.key)&&!bypassMaintenance()) return false;
   if(m.key==="expenses" && !isOwner) return false; // المصروفات لمالك الشركة فقط
+  if(m.key==="receiving") return true;
   return !!(m.key==="staff" || m.key==="recipes" || (m.key==="inventory"&&isWarehouseKeeper()) || can(m.key,"view")||can(m.key,"add"));
 }
 function purchaseTabs(){
@@ -1655,7 +1667,7 @@ function renderCompanyNav(){
 }
 
 /* شارات الطلبات المعلّقة + الشريط السفلي للجوال */
-const PEND_MAP={closing:"sales",invoice:"invoices",waste:"inventory",count:"inventory",order:"inventory"};
+const PEND_MAP={receipt:"receiving",closing:"sales",invoice:"invoices",waste:"inventory",count:"inventory",order:"inventory"};
 let __pendAt=0;
 async function refreshNavBadges(force){
   try{
@@ -1808,7 +1820,7 @@ function openPage(key,isBack){
   const c=$("pageContent"); c.innerHTML=""; c.classList.remove("inv-hub");
   const routes={
     super_companies:pageSuperCompanies, super_trials:pageSuperTrials, super_subs:pageSuperSubs, super_audit:pageSuperAudit, super_maint:pageMaintenance,
-    dashboard:pageDashboard, sales:pageSales, invoices:pageInvoices, inventory:pageInventory, expenses:pageExpenses, suppliers:pageSuppliers, staff:pageStaff, checklist:pageChecklist, recipes:pageRecipes, branches:pageBranches, employees:pageStaff, reports:pageReports, settings:pageSettings, pending:pagePending
+    dashboard:pageDashboard, sales:pageSales, invoices:pageInvoices, inventory:pageInventory, expenses:pageExpenses, suppliers:pageSuppliers, receiving:pageReceiving, staff:pageStaff, checklist:pageChecklist, recipes:pageRecipes, branches:pageBranches, employees:pageStaff, reports:pageReports, settings:pageSettings, pending:pagePending
   };
   // بوابة الإخفاء: القسم المخفي لا تدخله الشركة إطلاقاً → تُحوّل للوحة التحكم
   if(moduleHidden(key) && !bypassMaintenance()){
@@ -3230,6 +3242,9 @@ async function loadPendingRequests(){
       out.push({id:d.id,t:"order",ty:"📦 "+L("طلب مخزون"),title:L("طلب مخزون")+" — "+(x.branchName||""),who:x.byName||"",ts:x.at,
         ds:(x.items||[]).length+" "+L("منتجات مطلوبة"),x}); })));
   }
+  if(recvIsApprover()) jobs.push(q("receipts").then(sn=>sn.forEach(d=>{ const x=d.data(); if(state.role==="manager"&&state.profile.branchId&&x.branchId&&x.branchId!==state.profile.branchId) return;
+    out.push({id:d.id,t:"receipt",ty:"🚚 "+L("استلام"),title:L("استلام طلبية")+" — "+(x.supplierName||"")+" ("+(x.branchName||"")+")",who:x.byName||"",ts:x.at||x.createdAt,
+      ds:(x.items||[]).length+" "+L("أصناف")+" · "+L("الإجمالي")+" <b>"+money(recvTotals(x).total)+"</b>",x}); })));
   await Promise.all(jobs);
   out.sort((a,b)=>((b.ts&&b.ts.seconds)||0)-((a.ts&&a.ts.seconds)||0));
   return out;
@@ -3242,8 +3257,8 @@ async function pagePending(c){
     "<div id='pdChips' style='display:flex;gap:8px;overflow-x:auto;padding-bottom:6px;margin-bottom:12px'></div><div id='pdList'><p class='muted'>"+L("جارٍ التحميل…")+"</p></div>";
   $("pdBack").onclick=()=>openPage("dashboard");
   let list=[], cur="all";
-  const TYPES=[["all","الكل"],["closing","إقفالات"],["invoice","فواتير"],["waste","تالف"],["count","جرد"],["order","طلبات مخزون"]];
-  const viewReq=r=>{ if(r.t==="closing") viewClosing(r.id,r.x); else if(r.t==="invoice") viewInvoice(r.x,r.id); else if(r.t==="waste") viewWaste(r.id,r.x); else if(r.t==="count") viewCount(r.x); else openPage("inventory"); };
+  const TYPES=[["all","الكل"],["closing","إقفالات"],["invoice","فواتير"],["waste","تالف"],["count","جرد"],["order","طلبات مخزون"],["receipt","استلام"]];
+  const viewReq=r=>{ if(r.t==="closing") viewClosing(r.id,r.x); else if(r.t==="invoice") viewInvoice(r.x,r.id); else if(r.t==="waste") viewWaste(r.id,r.x); else if(r.t==="count") viewCount(r.x); else if(r.t==="receipt") recvReview({id:r.id,...r.x},()=>{ list.splice(0,list.length); loadPendingRequests().then(l=>{ list=l; render(); }); }); else openPage("inventory"); };
   const decide=async(r,approve)=>{
     if(!confirm(approve?L("اعتماد هذا الطلب؟"):L("رفض هذا الطلب؟"))) return;
     try{
@@ -3251,6 +3266,7 @@ async function pagePending(c){
       else if(r.t==="invoice") await setInvoiceStatus(r.id,r.x,approve?"approved":"rejected");
       else if(r.t==="waste") await (approve?approveWaste(r.id,r.x,""):setWasteStatus(r.id,r.x,"rejected"));
       else if(r.t==="count") await setCountStatus(r.id,r.x,approve?"approved":"rejected");
+      else if(r.t==="receipt") await (approve?approveReceipt(r.id,{id:r.id,...r.x}):setReceiptStatus(r.id,r.x,"rejected"));
     }catch(e){ console.error(e); toast(L("تعذّر تنفيذ العملية"),"err"); }
     list=await loadPendingRequests(); render();
   };
@@ -3279,6 +3295,234 @@ async function pagePending(c){
   render();
 }
 window.pagePending=pagePending;
+
+
+/* ================================================================== */
+/*  استلام طلبية — الموظف يدخل الأعداد فقط، والإدارة تعتمد بالمبالغ      */
+/* ================================================================== */
+function recvIsApprover(){ return state.role==="owner"||state.role==="manager"||state.role==="super"||impersonation.active; }
+function recvIsOwner(){ return state.role==="owner"||state.role==="super"||impersonation.active; }
+function recvNum(n){ n=Number(n)||0; return String(Math.round(n*100)/100); }
+function recvTotals(x){
+  const sub=(x.items||[]).reduce((s,i)=>s+(Number(i.qty)||0)*(Number(i.price)||0),0);
+  const vat=x.vat?Math.round(sub*0.15*100)/100:0;
+  return {sub:Math.round(sub*100)/100,vat:vat,total:Math.round((sub+vat)*100)/100};
+}
+function recvStatusTag(s){ return s==="approved"?"<span class='tag green'>معتمد</span>":s==="rejected"?"<span class='tag red'>مرفوض</span>":"<span class='tag amber'>بانتظار الاعتماد</span>"; }
+
+function pageReceiving(c){
+  if(!recvIsApprover()) return recvEmployeePage(c);
+  c.innerHTML=pageTitle("استلام طلبية","استلام بضاعة الموردين واعتمادها");
+  const tabs=[["pend","بانتظار الاعتماد"],["hist","السجل"]];
+  if(recvIsOwner()) tabs.push(["sups","الموردين وأصنافهم"]);
+  let cur=window.__recvTab&&tabs.some(t=>t[0]===window.__recvTab)?window.__recvTab:"pend";
+  const bar=el("div"); bar.style.cssText="display:flex;gap:8px;overflow-x:auto;margin-bottom:14px";
+  const body=el("div"); body.id="recvBody";
+  c.appendChild(bar); c.appendChild(body);
+  const draw=()=>{
+    bar.innerHTML=""; tabs.forEach(t=>{ const b=el("button","btn sm",esc(L(t[1]))); b.style.whiteSpace="nowrap"; if(cur===t[0]){ b.style.background="var(--brand)"; b.style.color="#fff"; b.style.borderColor="var(--brand)"; } b.onclick=()=>{ cur=t[0]; window.__recvTab=cur; draw(); }; bar.appendChild(b); });
+    const nb=el("button","btn primary sm","+ استلام جديد"); nb.style.marginInlineStart="auto"; nb.style.whiteSpace="nowrap"; nb.onclick=()=>recvPickSupplier(c); bar.appendChild(nb);
+    body.innerHTML="";
+    if(cur==="pend") recvList(body,true); else if(cur==="hist") recvList(body,false); else recvSuppliersAdmin(body);
+  };
+  draw();
+}
+
+function recvLoadSuppliers(){ return cRef().collection("recvSuppliers").orderBy("name").get().then(s=>{ const a=[]; s.forEach(d=>a.push({id:d.id,...d.data()})); return a; }).catch(()=>[]); }
+
+// ---------- الموظف ----------
+function recvEmployeePage(c){
+  c.innerHTML=pageTitle("استلام طلبية","اختر نوع الطلبية (المورد)");
+  const box=el("div"); c.appendChild(box);
+  recvPickSupplier(c,true);
+}
+async function recvPickSupplier(c,isEmpHome){
+  if(!isEmpHome){ c.innerHTML="<button class='btn sm' id='rvBk' style='margin-bottom:14px'>← "+L("رجوع")+"</button>"+pageTitle("استلام طلبية","اختر نوع الطلبية (المورد)"); $("rvBk").onclick=()=>openPage("receiving"); }
+  const list=el("div"); list.style.cssText="display:grid;gap:10px;margin-bottom:20px"; c.appendChild(list);
+  list.innerHTML="<p class='muted'>"+L("جارٍ التحميل…")+"</p>";
+  const sups=(await recvLoadSuppliers()).filter(s=>(s.items||[]).length);
+  list.innerHTML="";
+  if(!sups.length){ list.innerHTML="<div class='card muted' style='text-align:center;padding:26px'>"+L("ما فيه موردين بعد. صاحب الشركة يضيفهم من قسم «استلام طلبية».")+"</div>"; }
+  sups.forEach(s=>{
+    const card=el("div","card"); card.style.cssText="cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:10px";
+    card.innerHTML="<div><div style='font-weight:800;font-size:16px'>"+esc(s.name)+"</div><div class='muted' style='font-size:12.5px;margin-top:3px'>"+(s.items||[]).length+" "+L("صنف")+"</div></div><span style='font-size:20px;opacity:.5'>‹</span>";
+    card.onclick=()=>recvEntry(c,s,isEmpHome);
+    list.appendChild(card);
+  });
+  if(isEmpHome){
+    const h=el("div","","<div class='muted' style='font-weight:700;margin:6px 4px 8px'>"+L("استلاماتي الأخيرة")+"</div>"); c.appendChild(h);
+    const mine=el("div"); c.appendChild(mine);
+    cRef().collection("receipts").where("byUid","==",state.user.uid).limit(30).get().then(s=>{
+      const a=[]; s.forEach(d=>a.push(d.data())); a.sort((p,q)=>((q.createdAt&&q.createdAt.seconds)||0)-((p.createdAt&&p.createdAt.seconds)||0));
+      if(!a.length){ mine.innerHTML="<div class='card muted' style='text-align:center'>"+L("لا يوجد")+"</div>"; return; }
+      a.slice(0,8).forEach(x=>{ const r=el("div","card"); r.style.cssText="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px";
+        r.innerHTML="<div><b>"+esc(x.supplierName||"")+"</b><div class='muted' style='font-size:12px'>"+fmtDT(x.createdAt)+" · "+(x.items||[]).length+" "+L("صنف")+"</div></div>"+recvStatusTag(x.status); mine.appendChild(r); });
+    }).catch(()=>{});
+  }
+}
+async function recvEntry(c,sup,isEmpHome){
+  let branch=null;
+  c.innerHTML="<button class='btn sm' id='rvBk' style='margin-bottom:14px'>← "+L("رجوع")+"</button>"+pageTitle(sup.name,"اكتب العدد اللي وصلك");
+  $("rvBk").onclick=()=>{ if(isEmpHome) openPage("receiving"); else openPage("receiving"); };
+  if(state.role==="owner"||state.role==="super"||impersonation.active){
+    const brs=await invBranchList(); if(!brs.length){ c.insertAdjacentHTML("beforeend","<div class='card' style='color:var(--amber)'>أضف فرعاً أولاً من قسم «الفروع».</div>"); return; }
+    const w=el("label","field","<span>"+L("الفرع")+"</span><select id='rvBr' class='input'>"+brs.map(b=>"<option value='"+b.id+"'>"+esc(b.name)+"</option>").join("")+"</select>"); c.appendChild(w);
+    branch=()=>{ const b=brs.find(x=>x.id==$("rvBr").value); return b; };
+  } else {
+    if(!state.profile.branchId){ c.insertAdjacentHTML("beforeend","<div class='card' style='color:var(--red)'>لم يتم تعيين فرعك بعد. راجع صاحب الشركة.</div>"); return; }
+    c.insertAdjacentHTML("beforeend","<div class='muted' style='margin-bottom:12px'>"+L("الفرع")+": <b>"+esc(state.profile.branchName||"")+"</b></div>");
+    branch=()=>({id:state.profile.branchId,name:state.profile.branchName||""});
+  }
+  const wrap=el("div"); c.appendChild(wrap);
+  (sup.items||[]).forEach((it,i)=>{
+    const r=el("div","card"); r.style.cssText="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;padding:12px 14px";
+    r.innerHTML="<div><div style='font-weight:800'>"+esc(it.name)+"</div><div class='muted' style='font-size:12px'>"+L("بال")+esc(it.unitLabel||"")+"</div></div>"+
+      "<input type='number' inputmode='decimal' min='0' step='any' class='input rvq' data-i='"+i+"' placeholder='0' style='width:92px;text-align:center;font-size:18px;font-weight:800'>";
+    wrap.appendChild(r);
+  });
+  c.insertAdjacentHTML("beforeend","<label class='field' style='margin-top:12px'><span>"+L("صورة الفاتورة (اختياري)")+"</span><input type='file' accept='image/*' capture='environment' id='rvPh' class='input'></label>"+
+    "<label class='field'><span>"+L("ملاحظة (اختياري)")+"</span><input id='rvNote' class='input' placeholder='"+L("مثلًا: كرتون ناقص، أو صنف ما هو في القائمة")+"'></label>");
+  const ok=el("button","btn primary","تأكيد الاستلام"); ok.style.cssText="width:100%;margin-top:10px;padding:14px;font-size:16px"; c.appendChild(ok);
+  ok.onclick=async()=>{
+    const items=[]; c.querySelectorAll(".rvq").forEach(inp=>{ const q=parseFloat(inp.value); if(q>0){ const it=sup.items[+inp.dataset.i]; items.push({productId:it.productId||null,name:it.name,unitLabel:it.unitLabel||"",factor:Number(it.factor)||1,price:Number(it.price)||0,qty:q}); } });
+    if(!items.length){ toast(L("اكتب كمية صنف واحد على الأقل"),"err"); return; }
+    const b=branch(); if(!b){ toast(L("اختر الفرع"),"err"); return; }
+    if(!confirm(L("تأكيد إرسال الاستلام؟")+" ("+items.length+" "+L("أصناف")+")")) return;
+    ok.disabled=true;
+    try{
+      let photoUrl=""; const f=$("rvPh")&&$("rvPh").files[0]; if(f){ photoUrl=await compressToBase64(f); }
+      await cRef().collection("receipts").add({supplierId:sup.id,supplierName:sup.name,vat:!!sup.vat,branchId:b.id,branchName:b.name||"",items:items,note:($("rvNote").value||"").trim(),photoUrl:photoUrl,status:"pending",byUid:state.user.uid,byName:state.profile.name||state.user.email,at:now(),createdAt:now()});
+      logAction("add_receipt",sup.name+" ("+items.length+")");
+      toast(L("تم إرسال الاستلام للاعتماد"),"ok");
+      try{ refreshNavBadges(true); }catch(e){}
+      openPage("receiving");
+    }catch(e){ console.error(e); toast(L("تعذّر الحفظ"),"err"); ok.disabled=false; }
+  };
+  setTimeout(()=>translateTree(c),0);
+}
+
+// ---------- الإدارة: القائمة والمراجعة ----------
+function recvList(box,pendingOnly){
+  box.innerHTML="<p class='muted'>"+L("جارٍ التحميل…")+"</p>";
+  let q=cRef().collection("receipts");
+  q=pendingOnly?q.where("status","==","pending"):q.orderBy("createdAt","desc").limit(60);
+  q.get().then(s=>{
+    let a=[]; s.forEach(d=>a.push({id:d.id,...d.data()}));
+    a.sort((p,q2)=>((q2.createdAt&&q2.createdAt.seconds)||0)-((p.createdAt&&p.createdAt.seconds)||0));
+    if(state.role==="manager"&&state.profile.branchId) a=a.filter(x=>!x.branchId||x.branchId===state.profile.branchId);
+    box.innerHTML="";
+    if(!a.length){ box.innerHTML="<div class='card muted' style='text-align:center;padding:30px'>"+(pendingOnly?"✅ "+L("ما فيه استلامات معلّقة"):L("لا يوجد"))+"</div>"; return; }
+    a.forEach(x=>{
+      const t=recvTotals(x);
+      const card=el("div","card"); card.style.cssText="cursor:pointer;margin-bottom:10px";
+      card.innerHTML="<div style='display:flex;justify-content:space-between;align-items:flex-start;gap:8px'><div style='font-weight:800'>"+esc(x.supplierName||"")+"</div>"+recvStatusTag(x.status)+"</div>"+
+        "<div class='muted' style='font-size:12.5px;margin-top:4px'>"+esc(x.byName||"")+" · "+esc(x.branchName||"")+" · "+fmtDT(x.createdAt)+"</div>"+
+        "<div style='display:flex;justify-content:space-between;margin-top:8px;font-size:14px'><span>"+(x.items||[]).length+" "+L("صنف")+"</span><b>"+money(t.total)+"</b></div>";
+      card.onclick=()=>recvReview(x,()=>{ openPage("receiving"); });
+      box.appendChild(card);
+    });
+    translateTree(box);
+  }).catch(e=>{ console.error(e); box.innerHTML="<div class='card' style='color:var(--red)'>"+L("تعذّر التحميل")+"</div>"; });
+}
+function recvReview(x,done){
+  const t=recvTotals(x);
+  let html="<div class='muted' style='margin-bottom:8px'>"+esc(x.byName||"")+" · "+esc(x.branchName||"")+" · "+fmtDT(x.createdAt)+"</div>"+
+    "<div style='overflow-x:auto'><table><thead><tr><th>الصنف</th><th>العدد</th><th>السعر</th><th>المبلغ</th></tr></thead><tbody>"+
+    (x.items||[]).map(i=>"<tr><td>"+esc(i.name)+"</td><td>"+recvNum(i.qty)+" "+esc(i.unitLabel||"")+"</td><td>"+money(i.price)+"</td><td>"+money((Number(i.qty)||0)*(Number(i.price)||0))+"</td></tr>").join("")+
+    "</tbody></table></div>"+
+    "<div class='review-row'><span>قبل الضريبة</span><b>"+money(t.sub)+"</b></div>"+(x.vat?"<div class='review-row'><span>الضريبة 15%</span><b>"+money(t.vat)+"</b></div>":"")+
+    "<div class='review-row'><span>الإجمالي</span><b style='color:var(--brand-2)'>"+money(t.total)+"</b></div>"+
+    (x.note?"<p class='muted' style='margin-top:10px'>📝 "+esc(x.note)+"</p>":"")+
+    (x.photoUrl?"<img src='"+x.photoUrl+"' style='max-width:100%;border-radius:12px;margin-top:10px'>":"");
+  if(x.status==="pending"){
+    html+="<div style='margin-top:12px'><button class='btn sm danger' id='rvRej'>رفض</button></div>";
+    openModal("مراجعة الاستلام — "+(x.supplierName||""),html,"اعتماد",async()=>{ if(!confirm(L("اعتماد الاستلام وإضافته للمخزون؟"))) return false; const r=await approveReceipt(x.id,x); if(r===false) return false; done&&done(); },false,640);
+    setTimeout(()=>{ const rj=$("rvRej"); if(rj) rj.onclick=async()=>{ if(!confirm(L("رفض هذا الاستلام؟"))) return; await setReceiptStatus(x.id,x,"rejected"); closeModal(); done&&done(); }; },0);
+  } else {
+    html+="<p style='margin-top:10px'>"+recvStatusTag(x.status)+"</p>";
+    openModal("تفاصيل الاستلام — "+(x.supplierName||""),html,null,null,false,640);
+  }
+}
+async function setReceiptStatus(id,x,st){
+  await cRef().collection("receipts").doc(id).update({status:st,approvedBy:state.user.uid,approvedByName:state.profile.name||state.user.email,approvedAt:now()});
+  logAction(st==="approved"?"approve_receipt":"reject_receipt",x.supplierName||"");
+}
+async function approveReceipt(id,x){
+  try{
+    const fresh=await cRef().collection("receipts").doc(id).get();
+    if(!fresh.exists||fresh.data().status!=="pending"){ toast(L("تم التعامل مع هذا الاستلام مسبقاً"),"err"); return false; }
+    for(const it of (x.items||[])){
+      if(!it.productId||!x.branchId) continue;
+      const add=(Number(it.qty)||0)*(Number(it.factor)||1);
+      const ref=cRef().collection("branchStock").doc(bsId(x.branchId,it.productId));
+      const pd=await ref.get(); const cur=pd.exists?(Number(pd.data().qty)||0):0;
+      await ref.set({branchId:x.branchId,productId:it.productId,name:it.name,qty:Math.round((cur+add)*1e6)/1e6,updatedAt:now()},{merge:true});
+    }
+    const t=recvTotals(x);
+    await cRef().collection("invoices").add({
+      items:(x.items||[]).map(i=>({name:i.name,value:Number(i.price)||0,qty:Number(i.qty)||0,lineTotal:Math.round((Number(i.qty)||0)*(Number(i.price)||0)*100)/100})),
+      total:t.total,vat:t.vat,supplier:x.supplierName||"",supplierPhone:"",photoUrl:x.photoUrl||"",photoPath:"",date:new Date().toISOString().slice(0,10),
+      employeeUid:x.byUid||"",employeeName:x.byName||"",createdBy:x.byUid||"",createdByName:x.byName||"",receiptId:id,branchName:x.branchName||"",
+      status:"approved",approvedBy:state.user.uid,approvedAt:now(),createdAt:now()
+    });
+    await setReceiptStatus(id,x,"approved");
+    toast(L("تم اعتماد الاستلام وإضافته للمخزون"),"ok");
+    try{ refreshNavBadges(true); }catch(e){}
+    return true;
+  }catch(e){ console.error(e); toast(L("تعذّر اعتماد الاستلام"),"err"); return false; }
+}
+
+// ---------- المالك: الموردين وأصنافهم ----------
+async function recvSuppliersAdmin(box){
+  box.innerHTML="<p class='muted'>"+L("جارٍ التحميل…")+"</p>";
+  const sups=await recvLoadSuppliers(); box.innerHTML="";
+  const add=el("button","btn primary sm","+ إضافة مورد"); add.style.marginBottom="14px"; add.onclick=()=>recvSupplierModal(null,()=>recvSuppliersAdmin(box)); box.appendChild(add);
+  if(!sups.length){ box.insertAdjacentHTML("beforeend","<div class='card muted' style='text-align:center;padding:26px'>"+L("لا يوجد موردون بعد")+"</div>"); return; }
+  sups.forEach(s=>{
+    const card=el("div","card"); card.style.cssText="cursor:pointer;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:10px";
+    card.innerHTML="<div><div style='font-weight:800'>"+esc(s.name)+"</div><div class='muted' style='font-size:12.5px;margin-top:3px'>"+(s.items||[]).map(i=>esc(i.name)).slice(0,4).join("، ")+((s.items||[]).length>4?"…":"")+"</div></div><span class='tag amber'>"+(s.items||[]).length+" "+L("صنف")+"</span>";
+    card.onclick=()=>recvSupplierModal(s,()=>recvSuppliersAdmin(box));
+    box.appendChild(card);
+  });
+  translateTree(box);
+}
+async function recvSupplierModal(sup,refresh){
+  const prods=[]; try{ const s=await cRef().collection("products").orderBy("name").get(); s.forEach(d=>prods.push({id:d.id,...d.data()})); }catch(e){ try{ const s=await cRef().collection("products").get(); s.forEach(d=>prods.push({id:d.id,...d.data()})); }catch(e2){} }
+  const items=(sup&&sup.items?sup.items:[]).map(i=>({...i}));
+  const unitsOf=p=>{ const u=[]; const f=Number(p.buyFactor)||1; const bu=p.buyUnit, ba=p.baseUnit||p.unit||"حبة"; if(bu&&f>1) u.push({label:bu,factor:f}); u.push({label:ba,factor:1}); return u; };
+  const draw=()=>{
+    $("rsItems").innerHTML=items.map((it,i)=>{
+      const p=prods.find(x=>x.id===it.productId); const us=p?unitsOf(p):[{label:it.unitLabel||"",factor:it.factor||1}];
+      return "<div class='card' style='padding:10px;margin-bottom:8px'>"+
+        "<select class='input rs-p' data-i='"+i+"'><option value=''>— اختر منتج —</option>"+prods.map(x=>"<option value='"+x.id+"' "+(x.id===it.productId?"selected":"")+">"+esc(x.name||"")+"</option>").join("")+"</select>"+
+        "<div style='display:grid;grid-template-columns:1fr 1fr auto;gap:6px;margin-top:6px'>"+
+        "<select class='input rs-u' data-i='"+i+"'>"+us.map(u=>"<option value='"+u.factor+"|"+esc(u.label)+"' "+(Number(u.factor)===Number(it.factor)&&u.label===it.unitLabel?"selected":"")+">"+esc(u.label)+"</option>").join("")+"</select>"+
+        "<input type='number' step='any' min='0' class='input rs-pr' data-i='"+i+"' placeholder='السعر' value='"+(it.price===undefined?"":it.price)+"'>"+
+        "<button class='btn sm danger rs-x' data-i='"+i+"'>✕</button></div></div>";
+    }).join("")||"<p class='muted'>"+L("أضف أصناف هذا المورد")+"</p>";
+    document.querySelectorAll(".rs-p").forEach(s=>s.onchange=()=>{ const it=items[+s.dataset.i]; const p=prods.find(x=>x.id===s.value); if(!p){ it.productId=null; return draw(); } const u=unitsOf(p)[0]; it.productId=p.id; it.name=p.name; it.unitLabel=u.label; it.factor=u.factor; if(u.factor>1&&Number(p.buyPrice)>0) it.price=Number(p.buyPrice); else if(it.price===undefined) it.price=Math.round((Number(p.price)||0)*u.factor*100)/100; draw(); });
+    document.querySelectorAll(".rs-u").forEach(s=>s.onchange=()=>{ const it=items[+s.dataset.i]; const [f,l]=s.value.split("|"); it.factor=Number(f); it.unitLabel=l; const p=prods.find(x=>x.id===it.productId); if(p){ it.price=Math.round((Number(p.price)||0)*it.factor*100)/100; } draw(); });
+    document.querySelectorAll(".rs-pr").forEach(s=>s.oninput=()=>{ items[+s.dataset.i].price=parseFloat(s.value)||0; });
+    document.querySelectorAll(".rs-x").forEach(s=>s.onclick=()=>{ items.splice(+s.dataset.i,1); draw(); });
+  };
+  openModal(sup?"تعديل مورد":"إضافة مورد",
+    "<label class='field'><span>اسم المورد (نوع الطلبية)</span><input id='rsName' class='input' value='"+esc(sup?sup.name:"")+"'></label>"+
+    "<label style='display:flex;gap:8px;align-items:center;margin:8px 0;font-size:13.5px'><input type='checkbox' id='rsVat' "+(sup&&sup.vat?"checked":"")+"> الأسعار قبل الضريبة (تُضاف 15% عند الاعتماد) <span class='muted'>(اختياري)</span></label>"+
+    "<div class='muted' style='font-weight:700;margin:12px 0 6px'>أصناف المورد وأسعارها</div><div id='rsItems'></div>"+
+    "<button class='btn sm' id='rsAdd' style='width:100%;margin-top:4px'>+ إضافة صنف</button>"+
+    (sup?"<button class='btn sm danger' id='rsDel' style='margin-top:12px'>حذف المورد</button>":""),
+    "حفظ",async()=>{
+      const name=($("rsName").value||"").trim(); if(!name){ toast("اكتب اسم المورد","err"); return false; }
+      const clean=items.filter(i=>i.productId); if(!clean.length){ toast("أضف صنفاً واحداً على الأقل","err"); return false; }
+      const data={name:name,vat:$("rsVat").checked,items:clean.map(i=>({productId:i.productId,name:i.name,unitLabel:i.unitLabel,factor:Number(i.factor)||1,price:Number(i.price)||0})),updatedAt:now()};
+      if(sup) await cRef().collection("recvSuppliers").doc(sup.id).set(data,{merge:true}); else await cRef().collection("recvSuppliers").add({...data,createdAt:now()});
+      logAction(sup?"edit_recv_supplier":"add_recv_supplier",name); toast("تم الحفظ","ok"); refresh&&refresh();
+    },false,640);
+  draw();
+  $("rsAdd").onclick=()=>{ items.push({productId:null,name:"",unitLabel:"",factor:1,price:undefined}); draw(); };
+  const dl=$("rsDel"); if(dl) dl.onclick=async()=>{ if(!confirm("حذف المورد؟")) return; await cRef().collection("recvSuppliers").doc(sup.id).delete(); logAction("delete_recv_supplier",sup.name); closeModal(); refresh&&refresh(); };
+}
+window.pageReceiving=pageReceiving;
 
 function kpi(label,id,val){return "<div class='kpi'><div class='l'>"+esc(label)+"</div><div class='v' id='"+id+"'>"+val+"</div></div>";}
 
