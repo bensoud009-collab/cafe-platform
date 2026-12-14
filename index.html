@@ -1416,6 +1416,7 @@ function logAction(action,details){
 /*  التسجيل الذاتي (Self-Signup) — يتصل بـ Worker الآمن               */
 /* ================================================================== */
 const SIGNUP_WORKER_URL = "https://ruwaq-signup.ben-soud-009.workers.dev";
+const ADMIN_WORKER_URL = "https://ruwaq-admin.ben-soud-009.workers.dev";
 
 (function initSelfSignup(){
   const overlay = $("signupOverlay");
@@ -1602,7 +1603,7 @@ auth.onAuthStateChanged(async user=>{
       }
       // نافذة ترحيب المالك (أول دخول فقط) — إجبار تغيير الرمز
       if(state.role==="owner" && cdata.ownerWelcomed!==true && !impersonation.active){
-        setTimeout(()=>welcomeOwnerModal(cdata.name),400);
+        setTimeout(()=>welcomeOwnerModal(cdata.name,cdata.pwReset===true),400);
       }
     }
     logAction("login");
@@ -2513,6 +2514,34 @@ function pageSuperCompanies(c){
 }
 
 // نافذة تفاصيل الشركة
+
+// كلمة مرور مؤقتة لمالك الشركة (مالك المنصة فقط) — عبر Worker يحمل صلاحية الإدارة
+async function ownerTempPassword(id,cd){
+  if(!cd.ownerEmail){ toast("لا يوجد بريد لمالك هذه الشركة","err"); return; }
+  if(!confirm("توليد كلمة مرور مؤقتة لمالك «"+cd.name+"»؟\nكلمة مروره الحالية ستتوقف عن العمل فوراً.")) return;
+  try{
+    const tok=await auth.currentUser.getIdToken();
+    const r=await fetch(ADMIN_WORKER_URL,{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+tok},body:JSON.stringify({email:cd.ownerEmail})});
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok||!j.tempPassword){
+      const m={forbidden:"هذا الإجراء لمالك المنصة فقط","user-not-found":"ما لقيت حساباً بهذا البريد","not-allowed":"غير مسموح","update-failed":"تعذّر تغيير كلمة المرور"}[j.error]||("تعذّر التنفيذ ("+(j.error||r.status)+")");
+      toast(m,"err"); return;
+    }
+    // إجبار المالك على اختيار كلمة جديدة عند أول دخول
+    try{ await db.collection("companies").doc(id).update({ownerWelcomed:false,pwReset:true}); }catch(e){ console.error(e); }
+    logAction("owner_temp_pw",cd.name||"");
+    const msg="رُواق — كلمة المرور المؤقتة لحسابك:\n"+j.tempPassword+"\nالبريد: "+cd.ownerEmail+"\nادخل بها وسيطلب منك النظام اختيار كلمة مرور جديدة.";
+    const wa=cd.ownerPhone?waLink(cd.ownerPhone)+(waLink(cd.ownerPhone).indexOf("?")>-1?"&":"?")+"text="+encodeURIComponent(msg):"";
+    openModal("كلمة المرور المؤقتة",
+      "<p class='muted' style='font-size:13px;margin-bottom:8px'>"+esc(cd.name)+" — "+esc(cd.ownerEmail)+"</p>"+
+      "<div style='font-size:26px;font-weight:800;letter-spacing:2px;text-align:center;direction:ltr;padding:14px;background:var(--bg-soft,rgba(0,0,0,.05));border-radius:12px;user-select:all' id='tmpPwVal'>"+esc(j.tempPassword)+"</div>"+
+      "<div style='display:flex;gap:8px;margin-top:12px;flex-wrap:wrap'><button class='btn sm' id='tmpCopy'>نسخ</button>"+(wa?"<a class='btn sm' style='background:#25D366;color:#fff;border:none' target='_blank' href='"+wa+"'>إرسال واتساب</a>":"")+"</div>"+
+      "<p class='muted' style='font-size:12.5px;margin-top:12px'>تظهر مرة وحدة فقط. أول ما يدخل المالك يُطلب منه اختيار كلمة جديدة.</p>",
+      "تم",()=>true,true);
+    setTimeout(()=>{ const c=$("tmpCopy"); if(c) c.onclick=()=>{ try{ navigator.clipboard.writeText(j.tempPassword); toast("تم النسخ","ok"); }catch(e){ toast("انسخها يدوياً","err"); } }; },30);
+  }catch(e){ console.error(e); toast("تعذّر الاتصال بالخادم","err"); }
+}
+window.ownerTempPassword=ownerTempPassword;
 async function companyDetailsModal(id,cd){
   let branches=0,users=0;
   try{const[b,u]=await Promise.all([db.collection("companies").doc(id).collection("branches").get(),db.collection("companies").doc(id).collection("users").get()]);branches=b.size;users=u.size;}catch(e){}
@@ -2538,7 +2567,7 @@ async function companyDetailsModal(id,cd){
       "<button class='btn sm' id='cdPlan'>تغيير الباقة</button>"+
       "<button class='btn sm' id='cdLink'>تعديل الرابط</button>"+
       "<button class='btn sm' id='cdSub'>تعديل الاشتراك</button>"+
-      (cd.ownerEmail?"<button class='btn sm' id='cdPw'>إرسال رابط إعادة كلمة المرور</button>":"")+
+      (cd.ownerEmail?"<button class='btn sm' id='cdPw'>إرسال رابط إعادة كلمة المرور</button><button class='btn sm' id='cdTmp'>كلمة مرور مؤقتة</button>":"")+
       "<button class='btn danger sm' id='cdDel'>حذف نهائي</button>"+
     "</div>", null, ()=>true, true, 560);
   setTimeout(()=>{
@@ -2546,6 +2575,7 @@ async function companyDetailsModal(id,cd){
     if($("cdPlan"))$("cdPlan").onclick=()=>planModal(id,cd);
     if($("cdLink"))$("cdLink").onclick=()=>companySlugModal(id,cd);
     if($("cdSub"))$("cdSub").onclick=()=>subscriptionModal(id,cd);
+    if($("cdTmp"))$("cdTmp").onclick=()=>ownerTempPassword(id,cd);
     if($("cdPw"))$("cdPw").onclick=()=>{ if(!confirm("إرسال رابط إعادة تعيين كلمة المرور إلى "+cd.ownerEmail+"؟")) return; auth.sendPasswordResetEmail(cd.ownerEmail).then(()=>{ logAction("owner_pw_reset",cd.name||""); toast("أُرسل الرابط إلى "+cd.ownerEmail,"ok"); }).catch(()=>toast("تعذّر الإرسال","err")); };
     if($("cdDel"))$("cdDel").onclick=()=>deleteCompanyModal(id,cd);
   },30);
@@ -7523,15 +7553,15 @@ function openProfile(){
 window.openProfile=openProfile;
 
 // نافذة ترحيب المالك عند أول دخول — إجبار تغيير كلمة المرور
-function welcomeOwnerModal(companyName){
+function welcomeOwnerModal(companyName,isReset){
   // نافذة مخصّصة غير قابلة للإغلاق حتى تغيير الرمز
   const ov=el("div"); ov.id="welcomeOverlay";
   ov.style.cssText="position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:20px";
   ov.innerHTML=
     "<div class='card' style='max-width:460px;width:100%;text-align:center'>"+
       "<div style='font-size:40px;margin-bottom:6px'>🌿</div>"+
-      "<h2 style='font-size:22px;margin-bottom:12px'>"+L("حيّاك الله ")+esc(companyName)+"</h2>"+
-      "<p style='line-height:1.9;color:var(--muted);margin-bottom:8px'>نبارك لك الانضمام إلى عائلة <b>رُواق</b>، ونتشرّف بوجودك معنا. وحرصاً منّا على خصوصيتك، نرجو منك تغيير الرمز الخاص بك.</p>"+
+      "<h2 style='font-size:22px;margin-bottom:12px'>"+(isReset?L("اختر كلمة مرور جديدة"):L("حيّاك الله ")+esc(companyName))+"</h2>"+
+      (isReset?"<p style='line-height:1.9;color:var(--muted);margin-bottom:8px'>دخلت بكلمة مرور مؤقتة. لحماية حسابك اختر كلمة مرور جديدة تخصّك وحدك.</p>":"<p style='line-height:1.9;color:var(--muted);margin-bottom:8px'>نبارك لك الانضمام إلى عائلة <b>رُواق</b>، ونتشرّف بوجودك معنا. وحرصاً منّا على خصوصيتك، نرجو منك تغيير الرمز الخاص بك.</p>")+
       "<div style='text-align:start;margin-top:14px'>"+
         "<label class='field'><span>كلمة المرور الجديدة</span><input id='wcPass' class='input' type='password' autocomplete='new-password' placeholder='6 أحرف على الأقل'></label>"+
         "<div style='height:6px;border-radius:999px;background:var(--line);overflow:hidden;margin:-4px 0 4px'><div id='wcBar' style='height:100%;width:0;background:var(--red);transition:width .2s,background .2s'></div></div>"+
@@ -7561,7 +7591,7 @@ function welcomeOwnerModal(companyName){
     $("wcSave").disabled=true; $("wcSave").textContent="جارٍ الحفظ…";
     try{
       await auth.currentUser.updatePassword(p1);
-      try{ await cRef().update({ownerWelcomed:true}); }catch(e){}
+      try{ await cRef().update({ownerWelcomed:true,pwReset:false}); }catch(e){}
       logAction("owner_welcomed");
       ov.remove();
       toast("تم تغيير كلمة المرور، حيّاك الله 🌿","ok");
