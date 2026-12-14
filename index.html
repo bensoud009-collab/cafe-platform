@@ -1416,7 +1416,7 @@ function logAction(action,details){
 /*  التسجيل الذاتي (Self-Signup) — يتصل بـ Worker الآمن               */
 /* ================================================================== */
 const SIGNUP_WORKER_URL = "https://ruwaq-signup.ben-soud-009.workers.dev";
-const ADMIN_WORKER_URL = "https://ruwaq-admin.ben-soud-009.workers.dev";
+const ADMIN_WORKER_URL = SIGNUP_WORKER_URL; // نفس الـ Worker (فيه نقطة كلمة المرور المؤقتة)
 
 (function initSelfSignup(){
   const overlay = $("signupOverlay");
@@ -2521,7 +2521,7 @@ async function ownerTempPassword(id,cd){
   if(!confirm("توليد كلمة مرور مؤقتة لمالك «"+cd.name+"»؟\nكلمة مروره الحالية ستتوقف عن العمل فوراً.")) return;
   try{
     const tok=await auth.currentUser.getIdToken();
-    const r=await fetch(ADMIN_WORKER_URL,{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+tok},body:JSON.stringify({email:cd.ownerEmail})});
+    const r=await fetch(ADMIN_WORKER_URL,{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+tok},body:JSON.stringify({action:"reset_owner_password",email:cd.ownerEmail})});
     const j=await r.json().catch(()=>({}));
     if(!r.ok||!j.tempPassword){
       const m={forbidden:"هذا الإجراء لمالك المنصة فقط","user-not-found":"ما لقيت حساباً بهذا البريد","not-allowed":"غير مسموح","update-failed":"تعذّر تغيير كلمة المرور"}[j.error]||("تعذّر التنفيذ ("+(j.error||r.status)+")");
